@@ -1,7 +1,7 @@
 {
   "name": "dev.mobiletools.unity-mobile-optimizer",
   "displayName": "Unity Mobile Optimizer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "unity": "6000.0",
   "description": "Read-only texture audit for Android and iOS, plus an opt-in frame time probe for development builds.",
   "keywords": ["mobile", "profiling", "textures", "performance"]

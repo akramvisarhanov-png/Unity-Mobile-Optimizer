@@ -9,12 +9,14 @@ namespace MobileOptimizer.Editor
 {
     internal sealed class TextureAudit : EditorWindow
     {
-        private class Row
+        internal sealed class Row
         {
             public string Path, Format, Advice;
             public int Width, Height, Cap;
             public bool Readable, Mips, Override;
             public long Bytes, Smaller;
+            public long? Encoded, Reduced;
+            public bool Automatic;
         }
 
         private const int PageSize = 30;
@@ -25,6 +27,8 @@ namespace MobileOptimizer.Editor
         private List<Row> visible = new List<Row>();
         private int target, limit = 1, page, skipped;
         private bool scanned, findings = true;
+        private long estimated, reduced;
+        private int modeled;
         private string query = "";
         private Vector2 scroll;
 
@@ -36,7 +40,7 @@ namespace MobileOptimizer.Editor
             window.Show();
         }
 
-        private static Row Read(string path, string platform, int threshold)
+        internal static Row Read(string path, string platform, int threshold)
         {
             var importer = AssetImporter.GetAtPath(path) as TextureImporter;
             if (importer == null || importer.textureShape != TextureImporterShape.Texture2D) return null;
@@ -45,6 +49,17 @@ namespace MobileOptimizer.Editor
             bool overridden = settings.overridden;
             if (!overridden) settings = importer.GetDefaultPlatformTextureSettings();
             int cap = settings.maxTextureSize;
+            bool automatic = settings.format == TextureImporterFormat.Automatic;
+            string format = settings.format.ToString();
+            if (automatic)
+            {
+                // A missing platform module must not discard the entire texture.
+                try { format = importer.GetAutomaticFormat(platform).ToString(); }
+                catch (ArgumentException) { format = "Automatic"; }
+                catch (InvalidOperationException) { format = "Automatic"; }
+                catch (UnityException) { format = "Automatic"; }
+                catch (NotSupportedException) { format = "Automatic"; }
+            }
             bool mips = importer.mipmapEnabled;
             var advice = new List<string>();
             if (Math.Min(cap, Math.Max(w, h)) > threshold)
@@ -56,7 +71,10 @@ namespace MobileOptimizer.Editor
                 advice.Add("Review uncompressed import on target");
             return new Row {
                 Path = path, Width = w, Height = h, Cap = cap, Override = overridden,
-                Format = settings.format.ToString(), Readable = importer.isReadable, Mips = mips,
+                Format = format, Automatic = automatic,
+                Encoded = TextureEstimate.Bytes(format, w, h, cap, mips),
+                Reduced = TextureEstimate.Bytes(format, w, h, Math.Min(cap, threshold), mips),
+                Readable = importer.isReadable, Mips = mips,
                 Bytes = Metrics.RgbaBytes(w, h, cap, mips),
                 Smaller = Metrics.RgbaBytes(w, h, Math.Min(cap, threshold), mips),
                 Advice = string.Join(" • ", advice)
@@ -100,6 +118,15 @@ namespace MobileOptimizer.Editor
         {
             visible = rows.FindAll(r => (!findings || r.Advice.Length != 0) &&
                 r.Path.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
+            estimated = reduced = 0;
+            modeled = 0;
+            foreach (var r in visible)
+            {
+                if (!r.Encoded.HasValue || !r.Reduced.HasValue) continue;
+                estimated += r.Encoded.Value;
+                reduced += r.Reduced.Value;
+                modeled++;
+            }
             page = 0;
             scroll = Vector2.zero;
         }
@@ -113,15 +140,23 @@ namespace MobileOptimizer.Editor
             {
                 using (var output = new StreamWriter(file, false, new UTF8Encoding(true)))
                 {
-                    output.WriteLine("Platform,Path,SourceWidth,SourceHeight,MaxSize,Override,Format,ReadWrite,Mips,RGBA32_MiB,TestCap,Test_RGBA32_MiB,Review");
-                    foreach (var r in visible)
-                        output.WriteLine(string.Join(",", new[] { Targets[target], Metrics.Csv(r.Path),
-                            r.Width.ToString(), r.Height.ToString(), r.Cap.ToString(), r.Override.ToString(),
-                            r.Format, r.Readable.ToString(), r.Mips.ToString(), Metrics.MiB(r.Bytes),
-                            Math.Min(Limits[limit], r.Cap).ToString(), Metrics.MiB(r.Smaller), Metrics.Csv(r.Advice) }));
+                    WriteCsv(output, Targets[target], Limits[limit], visible);
                 }
             }
             catch (Exception ex) { EditorUtility.DisplayDialog("Export failed", ex.Message, "OK"); }
+        }
+
+        internal static void WriteCsv(TextWriter output, string platform, int threshold, IEnumerable<Row> items)
+        {
+            output.WriteLine("Platform,Path,SourceWidth,SourceHeight,MaxSize,Override,Format,ReadWrite,Mips," +
+                "RGBA32_MiB,TestCap,Test_RGBA32_MiB,Review,Automatic,EncodedBytes,TestEncodedBytes,ReductionBytes");
+            foreach (var r in items)
+                output.WriteLine(string.Join(",", new[] { platform, Metrics.Csv(r.Path),
+                    r.Width.ToString(), r.Height.ToString(), r.Cap.ToString(), r.Override.ToString(),
+                    r.Format, r.Readable.ToString(), r.Mips.ToString(), Metrics.MiB(r.Bytes),
+                    Math.Min(threshold, r.Cap).ToString(), Metrics.MiB(r.Smaller), Metrics.Csv(r.Advice),
+                    r.Automatic.ToString(), r.Encoded.ToString(), r.Reduced.ToString(),
+                    (r.Encoded - r.Reduced).ToString() }));
         }
 
         private void OnGUI()
@@ -131,19 +166,39 @@ namespace MobileOptimizer.Editor
             EditorGUI.BeginChangeCheck();
             target = GUILayout.Toolbar(target, Targets);
             limit = EditorGUILayout.Popup("Compare Max Size", limit, SizeLabels);
-            if (EditorGUI.EndChangeCheck()) { scanned = false; rows.Clear(); visible.Clear(); }
-            EditorGUILayout.HelpBox("RGBA32 comparison includes enabled mipmaps. Actual device memory varies with compression, streaming and format.", MessageType.Info);
-            if (GUILayout.Button("Scan Assets", GUILayout.Height(26))) Scan();
+            if (EditorGUI.EndChangeCheck())
+            {
+                scanned = false;
+                rows.Clear();
+                visible.Clear();
+                GUIUtility.ExitGUI();
+            }
+            EditorGUILayout.HelpBox("Estimates include enabled mipmaps. Encoded sizes exclude unknown formats and device fallback. RGBA32 is a reference.", MessageType.Info);
+            if (GUILayout.Button("Scan Assets", GUILayout.Height(26)))
+            {
+                Scan();
+                GUIUtility.ExitGUI();
+            }
             if (!scanned) return;
             EditorGUI.BeginChangeCheck();
             query = EditorGUILayout.TextField("Filter by path", query);
             findings = EditorGUILayout.Toggle("Review items only", findings);
-            if (EditorGUI.EndChangeCheck()) Filter();
+            if (EditorGUI.EndChangeCheck())
+            {
+                Filter();
+                GUIUtility.ExitGUI();
+            }
             EditorGUILayout.BeginHorizontal();
             GUILayout.Label(visible.Count + " of " + rows.Count + " textures  •  skipped " + skipped);
             using (new EditorGUI.DisabledScope(visible.Count == 0))
                 if (GUILayout.Button("Export filtered CSV", GUILayout.Width(150))) Export();
             EditorGUILayout.EndHorizontal();
+            if (modeled != 0)
+                GUILayout.Label("Encoded estimate (" + modeled + "/" + visible.Count + " filtered): " +
+                    Metrics.MiB(estimated) + " → " + Metrics.MiB(reduced) + " MiB  •  reduction " +
+                    Metrics.MiB(estimated - reduced) + " MiB", EditorStyles.wordWrappedLabel);
+            else if (visible.Count != 0)
+                GUILayout.Label("No supported formats in this selection. Showing RGBA32 only.", EditorStyles.wordWrappedLabel);
             int pages = Math.Max(1, (visible.Count + PageSize - 1) / PageSize);
             if (pages > 1)
             {
@@ -164,7 +219,11 @@ namespace MobileOptimizer.Editor
                     if (obj != null) { Selection.activeObject = obj; EditorGUIUtility.PingObject(obj); }
                 }
                 GUILayout.Label(r.Width + " × " + r.Height + "  |  Max " + r.Cap +
-                    (r.Override ? " (override)" : " (default)") + "  |  " + r.Format, EditorStyles.wordWrappedLabel);
+                    (r.Override ? " (override)" : " (default)") + "  |  " + r.Format +
+                    (r.Automatic ? " (auto)" : ""), EditorStyles.wordWrappedLabel);
+                GUILayout.Label(r.Encoded.HasValue
+                    ? "Encoded   " + Metrics.MiB(r.Encoded.Value) + " → " + Metrics.MiB(r.Reduced.Value) + " MiB"
+                    : "Encoded   n/a", EditorStyles.wordWrappedLabel);
                 GUILayout.Label("RGBA32   " + Metrics.MiB(r.Bytes) + " → " + Metrics.MiB(r.Smaller) +
                     " MiB   |   Mips " + (r.Mips ? "on" : "off") + "   |   Read/Write " + (r.Readable ? "on" : "off"),
                     EditorStyles.wordWrappedLabel);

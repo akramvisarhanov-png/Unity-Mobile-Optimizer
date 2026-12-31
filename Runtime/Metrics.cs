@@ -10,7 +10,7 @@ namespace MobileOptimizer
         public struct Result
         {
             public double Fps, P95, P99, Worst;
-            public int OverBudget;
+            public int OverBudget, OverDoubleBudget, WorstFrame;
         }
 
         public static Result Measure(List<double> samples, int target)
@@ -19,20 +19,31 @@ namespace MobileOptimizer
             if (samples == null || samples.Count == 0) throw new ArgumentException("No frames");
             var copy = samples.ToArray();
             double total = 0;
-            int slow = 0;
+            int slow = 0, severe = 0, worstIndex = 0, index = 0;
+            double budget = 1000d / target;
             foreach (double ms in copy)
             {
                 if (!(ms > 0) || double.IsInfinity(ms)) throw new ArgumentException("Invalid frame");
                 total += ms;
                 // Ignore float noise from Unity unscaledDeltaTime (seconds → ms).
-                if (ms > 1000d / target + 0.00001d) slow++;
+                if (ms > budget + 0.00001d) slow++;
+                if (ms > 2 * budget + 0.00001d) severe++;
+                if (ms > copy[worstIndex]) worstIndex = index;
+                index++;
             }
             Array.Sort(copy);
             int n = copy.Length;
             return new Result {
                 Fps = n * 1000d / total, P95 = copy[(int)Math.Ceiling(n * .95) - 1],
-                P99 = copy[(int)Math.Ceiling(n * .99) - 1], Worst = copy[n - 1], OverBudget = slow
+                P99 = copy[(int)Math.Ceiling(n * .99) - 1], Worst = copy[n - 1],
+                OverBudget = slow, OverDoubleBudget = severe, WorstFrame = worstIndex + 1
             };
+        }
+
+        public static bool HasCoverage(int valid, int total)
+        {
+            // An advisory rule, not a significance test.
+            return valid >= 20 && total > 0 && valid >= total * .5;
         }
 
         public static string Hint(double main, double render, double gpu, int target)
@@ -50,6 +61,12 @@ namespace MobileOptimizer
         // Ideal aspect-preserving resize. Does not simulate platform-specific rounding.
         public static long RgbaBytes(int width, int height, int cap, bool mipmaps)
         {
+            return BlockBytes(width, height, cap, mipmaps, 1, 4);
+        }
+
+        public static long BlockBytes(int width, int height, int cap, bool mipmaps, int block, int bytes)
+        {
+            if (block < 1 || bytes < 1) throw new ArgumentException("Invalid block layout");
             if (width <= 0 || height <= 0 || cap <= 0) throw new ArgumentException("Invalid size");
             double scale = Math.Min(1d, (double)cap / Math.Max(width, height));
             int w = Math.Max(1, (int)Math.Round(width * scale));
@@ -57,7 +74,9 @@ namespace MobileOptimizer
             long sum = 0;
             while (true)
             {
-                sum = checked(sum + 4L * w * h);
+                long columns = 1L + (w - 1) / block;
+                long rows = 1L + (h - 1) / block;
+                sum = checked(sum + columns * rows * bytes);
                 if (!mipmaps || (w == 1 && h == 1)) return sum;
                 w = Math.Max(1, w / 2);
                 h = Math.Max(1, h / 2);

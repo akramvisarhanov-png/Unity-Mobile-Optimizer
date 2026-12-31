@@ -1,0 +1,63 @@
+// Compiled only in a disposable copy of the package by Run-Unity-Check.cmd.
+using System;
+using System.IO;
+using UnityEditor;
+using UnityEngine;
+
+namespace MobileOptimizer.Editor
+{
+    public static class UnitySmoke
+    {
+        private const string Asset = "Assets/Fixture,128x64.png";
+        private const string Png = "iVBORw0KGgoAAAANSUhEUgAAAIAAAABACAYAAADS1n9/AAAAsklEQVR4nO3SMQEAAAiAMPuX1hgebAk4mCVtvgP4ZYA4A8QZIM4AcQaIM0CcAeIMEGeAOAPEGSDOAHEGiDNAnAHiDBBngDgDxBkgzgBxBogzQJwB4gwQZ4A4A8QZIM4AcQaIM0CcAeIMEGeAOAPEGSDOAHEGiDNAnAHiDBBngDgDxBkgzgBxBogzQJwB4gwQZ4A4A8QZIM4AcQaIM0CcAeIMEGeAOAPEGSDOAHEGiDNA3AGrYYdyC/BmwAAAAABJRU5ErkJggg==";
+
+        private static void Require(bool ok, string description)
+        {
+            if (!ok) throw new InvalidOperationException("Failed: " + description);
+        }
+
+        public static void Run()
+        {
+            string root = Path.GetDirectoryName(Application.dataPath);
+            Require(Application.isBatchMode && Path.GetFileName(root).StartsWith("MobileOptimizerCheck-", StringComparison.Ordinal),
+                "expected an isolated test project");
+            string fixture = Path.Combine(root, Asset);
+            Require(!File.Exists(fixture) && !File.Exists(fixture + ".meta"), "fixture already exists");
+            using (var stream = new FileStream(fixture, FileMode.CreateNew, FileAccess.Write))
+            {
+                var png = Convert.FromBase64String(Png);
+                stream.Write(png, 0, png.Length);
+            }
+            AssetDatabase.ImportAsset(Asset, ImportAssetOptions.ForceSynchronousImport);
+            var importer = AssetImporter.GetAtPath(Asset) as TextureImporter;
+            Require(importer != null, "PNG importer");
+            importer.mipmapEnabled = false;
+            importer.isReadable = true;
+            importer.maxTextureSize = 128;
+            var settings = importer.GetPlatformTextureSettings("Android");
+            settings.name = "Android";
+            settings.overridden = true;
+            settings.maxTextureSize = 64;
+            settings.format = TextureImporterFormat.ETC2_RGBA8;
+            importer.SetPlatformTextureSettings(settings);
+            importer.SaveAndReimport();
+
+            string before = File.ReadAllText(fixture + ".meta");
+            var android = TextureAudit.Read(Asset, "Android", 32);
+            var ios = TextureAudit.Read(Asset, "iPhone", 32);
+            Require(android != null && ios != null, "texture import");
+            Require(android.Width == 128 && android.Height == 64, "source dimensions");
+            Require(android.Override && android.Cap == 64 && android.Encoded == 2048 && android.Reduced == 512,
+                "Android ETC2 platform override");
+            Require(!ios.Override && ios.Cap == 128 && ios.Bytes == 32768 && ios.Smaller == 2048, "default cap");
+            Require(android.Readable && android.Advice.Contains("Read/Write"), "readable flag");
+            var output = new StringWriter();
+            TextureAudit.WriteCsv(output, "Android", 32, new[] { android });
+            string csv = output.ToString();
+            Require(csv.Contains("\"" + Asset + "\"") && csv.Contains(",2048,512,1536"), "CSV export");
+            Require(before == File.ReadAllText(fixture + ".meta"), "read-only audit");
+            Require(typeof(MobileFrameProbe).IsSubclassOf(typeof(MonoBehaviour)), "probe compiled");
+            Debug.Log("MOBILE_OPTIMIZER_CHECK_PASSED Unity " + Application.unityVersion);
+        }
+    }
+}

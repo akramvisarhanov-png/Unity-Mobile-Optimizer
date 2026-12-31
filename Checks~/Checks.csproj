@@ -3,5 +3,8 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
   </PropertyGroup>
-  <ItemGroup><Compile Include="../Runtime/Metrics.cs" Link="Metrics.cs" /></ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Runtime/Metrics.cs" Link="Metrics.cs" />
+    <Compile Include="../Editor/TextureEstimate.cs" Link="TextureEstimate.cs" />
+  </ItemGroup>
 </Project>
