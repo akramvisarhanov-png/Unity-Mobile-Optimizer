@@ -1,0 +1,1 @@
+{"name":"MobileOptimizer.Editor","references":["MobileOptimizer.Runtime"],"includePlatforms":["Editor"]}
